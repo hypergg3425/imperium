@@ -161,8 +161,13 @@ html, body {
 // phase: clientX/Y, movementX/Y, wheel deltas and touch lists are remapped to what the engine expects for an unrotated canvas.
 (function () {
 	const nativeRatio = window.devicePixelRatio || 1;
+	function descNat(name) { return Object.getOwnPropertyDescriptor(window, name).get.call(window); }
 	const params = new URLSearchParams(location.search);
-	const CAP = parseInt(params.get('cap'), 10) || 960; // longest render side in pixels; the browser scales the canvas up
+	// Longest render side in pixels (the browser scales the canvas up to the screen). Adaptive: capable devices render at up to 1600 px
+	// (or their native size if smaller) so text and icons are crisp; weak devices (<= 4 cores or <= 4 GB) stay at 960. ?cap=<px> overrides.
+	const lowPerf = (navigator.hardwareConcurrency || 4) <= 4 || (navigator.deviceMemory || 8) <= 4;
+	const nativeLong = Math.max(descNat('innerWidth'), descNat('innerHeight')) * nativeRatio;
+	const CAP = parseInt(params.get('cap'), 10) || (lowPerf ? 960 : Math.max(960, Math.min(Math.round(nativeLong), 1600)));
 	const descW = Object.getOwnPropertyDescriptor(window, 'innerWidth');
 	const descH = Object.getOwnPropertyDescriptor(window, 'innerHeight');
 	const natW = function () { return descW.get.call(window); };
@@ -291,7 +296,7 @@ window.imperiumToggleFullscreen = function () {
 	}
 };
 
-const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":45893352,"index.wasm":39514754},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
+const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":46013464,"index.wasm":39514754},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
 const GODOT_THREADS_ENABLED = false;
 const engine = new Engine(GODOT_CONFIG);
 
