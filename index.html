@@ -2,7 +2,7 @@
 <html lang="en">
 	<head>
 		<meta charset="utf-8">
-		<meta name="viewport" content="width=device-width, height=device-height, user-scalable=no, initial-scale=1.0, viewport-fit=cover">
+		<meta name="viewport" content="width=device-width, height=device-height, user-scalable=no, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0">
 		<meta name="theme-color" content="#0b1020">
 		<meta name="mobile-web-app-capable" content="yes">
 		<meta name="apple-mobile-web-app-capable" content="yes">
@@ -25,20 +25,33 @@ html, body {
 	-webkit-tap-highlight-color: transparent;
 }
 
-#canvas {
-	display: block;
+/* The stage holds the canvas and overlays. In portrait on a touch device it is rotated 90 degrees (see the script) so the game is always landscape. */
+#stage {
 	position: fixed;
 	left: 0;
 	top: 0;
-	width: 100vw;
-	height: 100vh;
-	height: 100dvh;
+	width: 100%;
+	height: 100%;
+	overflow: hidden;
+	background: #0b1020;
+	transform-origin: 0 0;
+	touch-action: none;
+}
+
+#canvas {
+	display: block;
+	position: absolute;
+	left: 0;
+	top: 0;
+	width: 100%;
+	height: 100%;
 	background: #0b1020;
 	outline: none;
+	touch-action: none;
 }
 
 #status, #start {
-	position: fixed;
+	position: absolute;
 	left: 0;
 	right: 0;
 	top: 0;
@@ -124,8 +137,9 @@ html, body {
 
 	</head>
 	<body>
-		<canvas id="canvas"></canvas>
 		<noscript>JavaScript is required.</noscript>
+		<div id="stage">
+		<canvas id="canvas"></canvas>
 
 		<div id="status">
 			<h1>IMPERIUM</h1>
@@ -137,19 +151,112 @@ html, body {
 			<h1>IMPERIUM</h1>
 			<p id="start-text">Tap to start</p>
 		</div>
+		</div>
 
 		<script src="index.js"></script>
 		<script>
-// Render at no more than about 1280 px on the long side: the browser scales the canvas up. Godot reads the pixel ratio from here.
+// Landscape everywhere. On a touch device held upright (portrait) the browser often cannot lock the orientation (needs fullscreen, fails in
+// in-app browsers), so the whole stage is rotated 90 degrees with CSS and the engine is told the swapped window size. Godot maps pointer
+// positions with canvas.getBoundingClientRect() (the axis-aligned box of the rotated canvas), so the input events are rewritten in the capture
+// phase: clientX/Y, movementX/Y, wheel deltas and touch lists are remapped to what the engine expects for an unrotated canvas.
 (function () {
 	const nativeRatio = window.devicePixelRatio || 1;
-	const CAP = 1280;
+	const params = new URLSearchParams(location.search);
+	const CAP = parseInt(params.get('cap'), 10) || 960; // longest render side in pixels; the browser scales the canvas up
+	const descW = Object.getOwnPropertyDescriptor(window, 'innerWidth');
+	const descH = Object.getOwnPropertyDescriptor(window, 'innerHeight');
+	const natW = function () { return descW.get.call(window); };
+	const natH = function () { return descH.get.call(window); };
+	const coarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+	const force = params.get('rotate');
+	const stage = document.getElementById('stage');
+	let rotated = false;
+
+	function wantRotate() {
+		if (force === '1') { return true; }
+		if (force === '0') { return false; }
+		return (coarse || 'ontouchstart' in window) && natH() > natW();
+	}
+	window.imperiumRotated = function () { return rotated; };
+
+	Object.defineProperty(window, 'innerWidth', { configurable: true, get: function () { return rotated ? natH() : natW(); } });
+	Object.defineProperty(window, 'innerHeight', { configurable: true, get: function () { return rotated ? natW() : natH(); } });
 	Object.defineProperty(window, 'devicePixelRatio', {
 		configurable: true,
 		get: function () {
 			const longSide = Math.max(window.innerWidth, window.innerHeight, 1);
 			return Math.min(nativeRatio, Math.max(0.5, CAP / longSide));
 		},
+	});
+
+	function layout() {
+		const w = natW();
+		const h = natH();
+		const r = wantRotate();
+		const key = r + ':' + w + 'x' + h;
+		if (layout.key === key) { return; }
+		layout.key = key;
+		rotated = r;
+		if (r) {
+			stage.style.width = h + 'px';
+			stage.style.height = w + 'px';
+			stage.style.transform = 'translate(' + w + 'px, 0) rotate(90deg)';
+		} else {
+			stage.style.width = w + 'px';
+			stage.style.height = h + 'px';
+			stage.style.transform = 'none';
+		}
+		document.documentElement.classList.toggle('rotated', r);
+	}
+	layout();
+	window.addEventListener('resize', layout);
+	window.addEventListener('orientationchange', layout);
+	if (window.visualViewport) { window.visualViewport.addEventListener('resize', layout); }
+	const poll = function () { layout(); requestAnimationFrame(poll); };
+	requestAnimationFrame(poll);
+
+	function def(evt, props) {
+		const d = {};
+		for (const k in props) { d[k] = { value: props[k], configurable: true }; }
+		Object.defineProperties(evt, d);
+	}
+	function mapPoint(cx, cy, rect) {
+		const fx = (cy - rect.top) / rect.height;
+		const fy = (rect.right - cx) / rect.width;
+		return [rect.left + fx * rect.width, rect.top + fy * rect.height];
+	}
+	function remap(evt) {
+		if (!rotated || evt.__imperiumMapped) { return; }
+		const canvas = document.getElementById('canvas');
+		const rect = canvas.getBoundingClientRect();
+		if (rect.width <= 0 || rect.height <= 0) { return; }
+		evt.__imperiumMapped = true;
+		if (evt.changedTouches) {
+			const list = [];
+			for (let i = 0; i < evt.changedTouches.length; i++) {
+				const t = evt.changedTouches[i];
+				const p = mapPoint(t.clientX, t.clientY, rect);
+				list.push({ identifier: t.identifier, clientX: p[0], clientY: p[1], pageX: p[0], pageY: p[1], screenX: p[0], screenY: p[1], target: t.target });
+			}
+			def(evt, { changedTouches: list });
+		} else if (evt.type === 'wheel') {
+			def(evt, { deltaX: evt.deltaY, deltaY: -evt.deltaX });
+		} else {
+			const p = mapPoint(evt.clientX, evt.clientY, rect);
+			const props = { clientX: p[0], clientY: p[1] };
+			if (evt.movementX !== undefined) {
+				props.movementX = evt.movementY * rect.width / rect.height;
+				props.movementY = -evt.movementX * rect.height / rect.width;
+			}
+			def(evt, props);
+		}
+	}
+	['touchstart', 'touchmove', 'touchend', 'touchcancel', 'mousedown', 'mouseup', 'pointermove', 'wheel'].forEach(function (name) {
+		window.addEventListener(name, remap, { capture: true, passive: false });
+	});
+	// No browser zoom / pull-to-refresh / context menu.
+	['gesturestart', 'gesturechange', 'dblclick', 'contextmenu'].forEach(function (name) {
+		window.addEventListener(name, function (e) { e.preventDefault(); }, { passive: false });
 	});
 }());
 
@@ -184,7 +291,7 @@ window.imperiumToggleFullscreen = function () {
 	}
 };
 
-const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":45879932,"index.wasm":39514754},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
+const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":45893352,"index.wasm":39514754},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
 const GODOT_THREADS_ENABLED = false;
 const engine = new Engine(GODOT_CONFIG);
 
@@ -209,7 +316,7 @@ const engine = new Engine(GODOT_CONFIG);
 			const c = document.getElementById('canvas');
 			c.focus();
 		};
-		start.addEventListener('pointerdown', go, { once: true });
+		start.addEventListener('click', go, { once: true });
 		start.addEventListener('keydown', go, { once: true });
 		start.focus();
 	}
